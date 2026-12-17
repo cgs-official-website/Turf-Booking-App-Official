@@ -292,6 +292,7 @@ const matchController = {
     const { uid } = req.user;
 
     try {
+      await matchWindowService.closeExpiredMatches({ id }).catch((e) => console.warn('closeExpiredMatches (get) failed:', e.message));
       const match = await prisma.match.findUnique({
         where: { id },
         include: { players: true, turf: true },
@@ -444,12 +445,31 @@ const matchController = {
       if (!existingMatch) {
         return sendError(res, 'Match not found', 404, 'NOT_FOUND');
       }
+      // A match only lives while its booked slot is open; after that it is read-only history.
+      if (existingMatch.status !== 'completed' && existingMatch.bookingId) {
+        await matchWindowService.closeExpiredMatches({ id: id });
+        const fresh = await prisma.match.findUnique({ where: { id }, select: { status: true } });
+        if (fresh && fresh.status === 'completed') {
+          return sendError(res, 'The booked slot is over, so this match is now closed and saved in history.', 409, 'MATCH_WINDOW_CLOSED');
+        }
+      }
       if (existingMatch.status === 'completed') return matchLocked(res);
 
       {
         const playerIds = (existingMatch.players || []).map((p) => (typeof p === 'string' ? p : p.userId));
         if (existingMatch.createdBy !== uid && !playerIds.includes(uid)) {
           return sendError(res, 'Access denied. You cannot update the scorecard for this match.', 403, 'FORBIDDEN');
+        }
+      }
+
+      // Ball updates are sent one after another by the phone, but the network can deliver
+      // them out of order. Ignore an update that is older than what is already stored, so a
+      // late "ball 3" can never overwrite "ball 4".
+      {
+        const storedAt = Number(existingMatch.scorecard?.savedAt) || 0;
+        const incomingAt = Number(req.body?.scorecard?.savedAt) || 0;
+        if (incomingAt && storedAt && incomingAt < storedAt) {
+          return sendSuccess(res, { match: formatMatch(existingMatch, {}), ignored: 'STALE_UPDATE' });
         }
       }
 
@@ -509,6 +529,11 @@ const matchController = {
     const { limit = 100, status } = req.query;
 
     try {
+      // Move matches whose booked slot has ended into history before listing them.
+      await matchWindowService.closeExpiredMatches({
+        OR: [{ createdBy: uid }, { players: { some: { userId: uid } } }],
+      }).catch((e) => console.warn('closeExpiredMatches (mine) failed:', e.message));
+
       const whereClause = {
         OR: [
           { createdBy: uid },

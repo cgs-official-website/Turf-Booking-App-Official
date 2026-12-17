@@ -181,8 +181,8 @@ export default function MatchHistoryScreen({ navigation }) {
                 backgroundColor: isCompleted
                   ? 'rgba(12, 176, 83, 0.12)'
                   : statusLower === 'live'
-                  ? 'rgba(239, 68, 68, 0.12)'
-                  : 'rgba(59, 130, 246, 0.12)',
+                    ? 'rgba(239, 68, 68, 0.12)'
+                    : 'rgba(59, 130, 246, 0.12)',
               },
             ]}
           >
@@ -193,8 +193,8 @@ export default function MatchHistoryScreen({ navigation }) {
                   color: isCompleted
                     ? '#0CB053'
                     : statusLower === 'live'
-                    ? '#EF4444'
-                    : '#3B82F6',
+                      ? '#EF4444'
+                      : '#3B82F6',
                 },
               ]}
             >
@@ -255,13 +255,21 @@ export default function MatchHistoryScreen({ navigation }) {
           </View>
         )}
 
-        {/* Footer Chevron */}
-        <View style={styles.cardFooter}>
-          <Text style={[styles.viewDetailsTxt, { color: isCompleted ? C.primary : '#EF4444' }]}>
-            {isCompleted ? 'View Match Details' : '⚡ Resume Live Match'}
-          </Text>
-          <Feather name="chevron-right" size={16} color={isCompleted ? C.primary : '#EF4444'} />
-        </View>
+        {/* Footer action: finished matches only open the read-only scorecard */}
+        {(() => {
+          const isLive = statusLower === 'live' || statusLower === 'toss';
+          const action = isCompleted
+            ? { label: 'View Scorecard', color: C.primary }
+            : isLive
+              ? { label: '⚡ Resume Live Match', color: '#EF4444' }
+              : { label: 'Open Match Room', color: '#3B82F6' };
+          return (
+            <View style={styles.cardFooter}>
+              <Text style={[styles.viewDetailsTxt, { color: action.color }]}>{action.label}</Text>
+              <Feather name="chevron-right" size={16} color={action.color} />
+            </View>
+          );
+        })()}
       </TouchableOpacity>
     );
   };

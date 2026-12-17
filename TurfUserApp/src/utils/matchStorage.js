@@ -54,6 +54,44 @@ async function writeJSON(key, value) {
   await AsyncStorage.setItem(key, JSON.stringify(value));
 }
 
+// ── Ordered background sync ────────────────────────────────────────────────
+// Every ball is saved on the phone first. The cloud copy is updated in order, one request at a
+// time, always sending the newest state, so an older ball can never overwrite a newer one.
+const syncQueues = {};
+
+const buildSyncBody = (m) => ({
+  scorecard: m.scorecard,
+  status: m.status,
+  teams: m.teams,
+  toss: m.toss,
+  ...(m.resultText ? { resultText: m.resultText } : {}),
+});
+
+function queueSync(id, match) {
+  const q = syncQueues[id] || (syncQueues[id] = { running: false, latest: null });
+  q.latest = buildSyncBody(match);
+  if (q.running) return;
+  q.running = true;
+  (async () => {
+    while (q.latest) {
+      const body = q.latest;
+      q.latest = null;
+      try {
+        await client.patch(`/matches/${id}/scorecard`, body);
+      } catch (err) {
+        // Stays safe on the phone; it is pushed again the next time the match is opened.
+        console.log('match sync notice:', err?.message || err);
+      }
+    }
+    q.running = false;
+  })();
+}
+
+const stampSaved = (m) => {
+  m.scorecard = { ...(m.scorecard || {}), savedAt: Date.now() };
+  return m;
+};
+
 function mergeTeams(localTeams, serverTeams) {
   const localA = localTeams?.A?.playerIds || localTeams?.teamA?.playerIds || [];
   const localB = localTeams?.B?.playerIds || localTeams?.teamB?.playerIds || [];
@@ -264,14 +302,41 @@ export const matchStorage = {
           ...(serverMatch.playerNames || {}),
         };
 
-        const merged = normalizeMatch({
+        let base = {
           ...(local || {}),
           ...serverMatch,
           players: mergedPlayers,
           teams: mergedTeams,
           playerNames: mergedPlayerNames,
           id,
-        });
+        };
+
+        // RESUME FROM THE LAST BALL: if this phone holds a newer scorecard than the cloud
+        // (last balls not uploaded yet), keep the phone's version and upload it again.
+        // A match the server has already closed (slot over) always stays closed.
+        const localAt = Number(local?.scorecard?.savedAt) || 0;
+        const serverAt = Number(serverMatch?.scorecard?.savedAt) || 0;
+        const serverClosed = String(serverMatch.status || '').toLowerCase() === 'completed';
+        const phoneIsNewer = Boolean(local) && localAt > serverAt && !serverClosed;
+        if (phoneIsNewer) {
+          base = {
+            ...base,
+            scorecard: local.scorecard,
+            innings: local.innings,
+            currentInningsIndex: local.currentInningsIndex,
+            status: local.status,
+            toss: local.toss || base.toss,
+            timeline: local.timeline,
+            resultText: local.resultText,
+            football: local.football,
+            badminton: local.badminton,
+            volleyball: local.volleyball,
+            basketball: local.basketball,
+            tennis: local.tennis,
+          };
+        }
+        const merged = normalizeMatch(base);
+        if (phoneIsNewer) queueSync(id, merged);
 
         if (isUserMatch(merged, currentUid)) {
           all[id] = merged;
@@ -295,7 +360,7 @@ export const matchStorage = {
     if (!match || !match.id) return match;
     const key = await getMatchesKey();
     const currentUid = await getCurrentUserId();
-    const normalized = normalizeMatch(match);
+    const normalized = stampSaved(normalizeMatch(match));
     if (currentUid && !normalized.createdBy) {
       normalized.createdBy = currentUid;
     }
@@ -304,14 +369,8 @@ export const matchStorage = {
     all[normalized.id] = normalized;
     await writeJSON(key, all);
 
-    // Asynchronous background sync to backend without blocking UI thread
-    client.patch(`/matches/${normalized.id}/scorecard`, {
-      scorecard: normalized.scorecard,
-      status: normalized.status,
-      teams: normalized.teams,
-      toss: normalized.toss,
-      ...(normalized.resultText ? { resultText: normalized.resultText } : {}),
-    }).catch((err) => console.log('saveMatch background sync notice:', err?.message || err));
+    // Ordered background sync to backend without blocking the UI
+    queueSync(normalized.id, normalized);
 
     return normalized;
   },
@@ -321,21 +380,15 @@ export const matchStorage = {
     const currentUid = await getCurrentUserId();
     const all = await readJSON(key, {});
     const existing = all[id] || { id, createdAt: Date.now(), createdBy: currentUid };
-    const updated = normalizeMatch({ ...existing, ...patch, id });
+    const updated = stampSaved(normalizeMatch({ ...existing, ...patch, id }));
     if (currentUid && !updated.createdBy) {
       updated.createdBy = currentUid;
     }
     all[id] = updated;
     await writeJSON(key, all);
 
-    // Asynchronous background sync to backend without blocking UI thread
-    client.patch(`/matches/${id}/scorecard`, {
-      scorecard: updated.scorecard,
-      status: updated.status,
-      teams: updated.teams,
-      toss: updated.toss,
-      ...(updated.resultText ? { resultText: updated.resultText } : {}),
-    }).catch((err) => console.log('updateMatch background sync notice:', err?.message || err));
+    // Ordered background sync to backend without blocking the UI
+    queueSync(id, updated);
 
     return updated;
   },

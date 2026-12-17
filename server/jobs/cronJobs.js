@@ -2,6 +2,7 @@ const cron = require('node-cron');
 const bookingService = require('../services/bookingService');
 const cacheService = require('../services/cacheService');
 const notificationService = require('../services/notificationService');
+const matchWindowService = require('../services/matchWindowService');
 
 /**
  * Scheduled Background Jobs using node-cron
@@ -35,6 +36,12 @@ const initCronJobs = () => {
       }
       if (rejected.length > 0) {
         console.log(`⌛ Auto-rejected ${rejected.length} expired request(s)`);
+      }
+
+      // ── Move matches whose booked slot has ended into history (read-only) ──
+      const closedMatches = await matchWindowService.closeExpiredMatches({}, now);
+      if (closedMatches > 0) {
+        console.log(`🏏 Closed ${closedMatches} match(es) whose slot ended`);
       }
 
       // ── Job 2: Clean up expired 5-minute slot reservations ──

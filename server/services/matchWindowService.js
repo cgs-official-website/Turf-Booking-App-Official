@@ -1,7 +1,8 @@
 const prisma = require('../config/prisma');
 
-// Extra minutes after the slot ends during which a match can still be created.
-const GRACE_MINUTES = 20;
+// Extra minutes after the slot ends during which a match can still be created / resumed.
+// 0 = a match lives exactly as long as its booked slot (start time to end time).
+const GRACE_MINUTES = 0;
 
 const toMinutes = (hhmm) => {
   const [h, m] = String(hhmm).split(':').map(Number);
@@ -79,4 +80,48 @@ async function listForUser(userId, now = new Date()) {
   };
 }
 
-module.exports = { GRACE_MINUTES, getWindow, listForUser };
+/**
+ * Close every match whose booked slot is over. Live and created matches become
+ * "completed" (read-only) so they move to history and can no longer be resumed.
+ * Matches without a booking (old data) are left alone.
+ *
+ * @param {object} extraWhere  e.g. { createdBy: uid } to limit the work to one user
+ * @returns {Promise<number>} how many matches were closed
+ */
+async function closeExpiredMatches(extraWhere = {}, now = new Date()) {
+  const open = await prisma.match.findMany({
+    where: { ...extraWhere, status: { in: ['created', 'live'] }, bookingId: { not: null } },
+    select: { id: true, bookingId: true, status: true, scorecard: true },
+    take: 500,
+  });
+  if (open.length === 0) return 0;
+
+  const bookings = await prisma.booking.findMany({
+    where: { bookingId: { in: open.map((m) => m.bookingId) } },
+    select: { bookingId: true, bookingDate: true, startTime: true, endTime: true },
+  });
+  const byId = new Map(bookings.map((b) => [b.bookingId, b]));
+
+  let closed = 0;
+  for (const m of open) {
+    const b = byId.get(m.bookingId);
+    if (!b) continue;
+    if (now <= getWindow(b).closesAt) continue;
+
+    const sc = m.scorecard && typeof m.scorecard === 'object' ? m.scorecard : {};
+    const innings = Array.isArray(sc.innings) ? sc.innings : [];
+    const balls = innings.reduce((sum, i) => sum + (Number(i?.legalBalls) || 0), 0);
+    const hasAnyPlay = balls > 0 || Boolean(sc.football || sc.badminton || sc.volleyball || sc.basketball || sc.tennis);
+    const resultText = sc.resultText || (hasAnyPlay ? 'Match ended: booked slot time is over' : 'Match not played');
+
+    // Only close it if nobody finished it in the meantime.
+    const res = await prisma.match.updateMany({
+      where: { id: m.id, status: { in: ['created', 'live'] } },
+      data: { status: 'completed', scorecard: { ...sc, resultText, result: resultText, autoClosed: true } },
+    });
+    closed += res.count;
+  }
+  return closed;
+}
+
+module.exports = { GRACE_MINUTES, getWindow, listForUser, closeExpiredMatches };

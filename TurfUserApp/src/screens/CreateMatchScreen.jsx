@@ -32,7 +32,7 @@ export default function CreateMatchScreen({ route, navigation }) {
 
   const [slots, setSlots] = useState([]);
   const [upcoming, setUpcoming] = useState(null);
-  const [graceMinutes, setGraceMinutes] = useState(20);
+  const [graceMinutes, setGraceMinutes] = useState(0);
   const [selectedId, setSelectedId] = useState(params.bookingId || null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -150,7 +150,7 @@ export default function CreateMatchScreen({ route, navigation }) {
               {loadError ? 'Could not load bookings' : 'No booking open right now'}
             </Text>
             <Text style={[styles.emptyText, { color: C.subtext }]}>
-              {loadError || `You can create a match from your slot start time until ${graceMinutes} minutes after it ends.`}
+              {loadError || `You can create a match from your slot start time until ${graceMinutes > 0 ? `${graceMinutes} minutes after it ends` : 'your slot ends'}.`}
             </Text>
             {!loadError && upcoming && (
               <Text style={[styles.emptyText, { color: C.text, fontWeight: '700' }]}>
