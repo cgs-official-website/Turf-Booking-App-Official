@@ -17,6 +17,7 @@ import { getImageUrl } from '../api/client';
 import { getTurfGalleryImages } from '../utils/turfImages';
 import SafeImage from '../components/SafeImage';
 import { SPACING, RADIUS, FONT, SHADOW } from '../utils/theme';
+import CancellationPolicyCard from '../components/CancellationPolicyCard';
 
 const { width, height } = Dimensions.get('window');
 
@@ -665,6 +666,10 @@ export default function TurfDetailScreen({ route, navigation }) {
               </>
             );
           })()}
+
+          {/* ── Cancellation Policy (set by the turf owner) ── */}
+          <Text style={[styles.sectionTitle, { color: C.text }]}>Cancellation Policy</Text>
+          <CancellationPolicyCard turf={turf} style={{ marginBottom: 20 }} />
 
           {/* ── Amenities & Ground Facilities ── */}
           <Text style={[styles.sectionTitle, { color: C.text }]}>World-Class Facilities</Text>

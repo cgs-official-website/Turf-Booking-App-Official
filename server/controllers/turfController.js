@@ -4,6 +4,7 @@ const cacheService = require('../services/cacheService');
 const { sendSuccess, sendError, sendPaginated } = require('../utils/response');
 const { getChunkPrice, getHourlyRate, resolveBestOffer } = require('../utils/pricing');
 const { formatSlotsLabel } = require('../utils/slotLabel');
+const cancellationPolicy = require('../utils/cancellationPolicy');
 
 const { tournamentShareUrl } = require('../utils/shareUrl');
 
@@ -183,6 +184,8 @@ function formatTurf(t) {
     weekendEveningPrice: pricing.weekendEvening || null,
     ballPrice: pricing.ball || null,
     amenities: Array.isArray(t.amenities) ? t.amenities : [],
+    cancellationHours: cancellationPolicy.getPolicy(t).hours,
+    cancellationPolicy: cancellationPolicy.getPolicy(t),
     slotConfig: t.slotConfig || { openTime: '06:00', closeTime: '23:00', slotDurationMins: 60 },
     rejectionReason: t.rejectionReason || null,
     reviewedAt: t.reviewedAt || null,

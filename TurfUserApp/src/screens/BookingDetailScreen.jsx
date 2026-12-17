@@ -8,6 +8,7 @@ import { bookingsApi } from '../api/bookings';
 import useTheme from '../hooks/useTheme';
 import PrimaryButton from '../components/PrimaryButton';
 import SecondaryButton from '../components/SecondaryButton';
+import CancellationPolicyCard from '../components/CancellationPolicyCard';
 import { RatingBadge, StatusBadge } from '../components/RatingBadge';
 import { SPACING, RADIUS, FONT, SHADOW } from '../utils/theme';
 
@@ -23,6 +24,7 @@ export default function BookingDetailScreen({ route, navigation }) {
   const { C, dark } = useTheme();
   const [booking, setBooking] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [cancelling, setCancelling] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -54,12 +56,50 @@ export default function BookingDetailScreen({ route, navigation }) {
     );
   }
 
-  const total     = booking.totalAmount   || 0;
-  const players   = Number(booking.players) > 0 ? Number(booking.players) : 1;
+  const total = booking.totalAmount || 0;
+  const players = Number(booking.players) > 0 ? Number(booking.players) : 1;
   const perPerson = players > 1 ? Math.round(total / players) : total;
   const displayId = `#${(booking._id || '').slice(-6).toUpperCase()}`;
-  const isPaid    = booking.paymentStatus === 'paid';
-  const status    = booking.status;
+  const isPaid = booking.paymentStatus === 'paid';
+  const status = booking.status;
+
+  const fmtDeadline = (iso) => {
+    if (!iso) return '';
+    return new Date(iso).toLocaleString('en-IN', {
+      day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true,
+    });
+  };
+
+  const performCancel = async () => {
+    setCancelling(true);
+    try {
+      const res = await bookingsApi.cancel(booking._id, 'Cancelled by user');
+      setBooking(res.booking || { ...booking, status: 'cancelled', cancellation: { canCancel: false } });
+      Alert.alert('Booking Cancelled', 'Your booking has been cancelled and the slot is released.');
+    } catch (e) {
+      Alert.alert('Cannot cancel', e?.message || 'Please try again.');
+      // Refresh so the button reflects the latest policy / time window
+      try { const fresh = await bookingsApi.getBooking(booking._id); setBooking(fresh.booking); } catch { /* ignore */ }
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const handleCancel = () => {
+    const isPending = status === 'pending';
+    Alert.alert(
+      isPending ? 'Withdraw booking request?' : 'Cancel this booking?',
+      `${booking.turf?.name || 'Turf'}\n${fmtDate(booking.date)}, ${booking.startTime} - ${booking.endTime}\n\nThis cannot be undone and the slot will be released for others.`,
+      [
+        { text: 'Keep Booking', style: 'cancel' },
+        { text: isPending ? 'Withdraw' : 'Yes, Cancel', style: 'destructive', onPress: performCancel },
+      ]
+    );
+  };
+
+  const cancellable = status === 'pending' || status === 'confirmed';
+  const cancelInfo = booking.cancellation; // computed by the server using the turf owner's policy
+  const canCancelNow = cancelInfo ? cancelInfo.canCancel : cancellable;
 
   const handleShare = async () => {
     await Share.share({
@@ -163,11 +203,39 @@ export default function BookingDetailScreen({ route, navigation }) {
               {isPaid
                 ? 'PAID ONLINE'
                 : (booking.paymentMethod === 'cash' || booking.paymentMode === 'hand_cash'
-                    ? 'PAY ₹' + total + ' AT GROUND'
-                    : 'PAYMENT PENDING')}
+                  ? 'PAY ₹' + total + ' AT GROUND'
+                  : 'PAYMENT PENDING')}
             </Text>
           </View>
         </View>
+
+        {/* Cancellation (pending or confirmed bookings only) */}
+        {cancellable && (
+          <View style={[styles.cancelCard, { backgroundColor: C.card, borderColor: C.border }]}>
+            <Text style={[styles.cancelTitle, { color: C.text }]}>Cancellation</Text>
+            <CancellationPolicyCard turf={{ ...(booking.turf || {}), cancellationHours: cancelInfo?.policyHours ?? booking.turf?.cancellationHours }} compact={false} />
+            {canCancelNow && cancelInfo?.deadline && status === 'confirmed' && cancelInfo.policyHours !== null && (
+              <Text style={[styles.cancelNote, { color: C.subtext }]}>
+                Free cancellation available until {fmtDeadline(cancelInfo.deadline)}.
+              </Text>
+            )}
+            {!canCancelNow && (
+              <Text style={[styles.cancelNote, { color: '#DC2626' }]}>
+                {cancelInfo?.message || 'This booking can no longer be cancelled.'}
+              </Text>
+            )}
+            <TouchableOpacity
+              style={[styles.cancelBtn, { borderColor: '#DC2626', opacity: canCancelNow && !cancelling ? 1 : 0.45 }]}
+              onPress={handleCancel}
+              disabled={!canCancelNow || cancelling}
+              activeOpacity={0.8}
+            >
+              {cancelling
+                ? <ActivityIndicator color="#DC2626" size="small" />
+                : <Text style={styles.cancelBtnText}>{status === 'pending' ? 'Withdraw Request' : 'Cancel Booking'}</Text>}
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* Create Match Community Action */}
         <View style={[styles.matchCard, { backgroundColor: dark ? '#132238' : '#0F172A' }]}>
@@ -193,6 +261,11 @@ export default function BookingDetailScreen({ route, navigation }) {
 }
 
 const styles = StyleSheet.create({
+  cancelCard: { borderWidth: 1, borderRadius: RADIUS?.lg || 16, padding: 16, marginTop: 16 },
+  cancelTitle: { fontSize: 16, fontWeight: '800', marginBottom: 12 },
+  cancelNote: { fontSize: 12, marginTop: 10, lineHeight: 17 },
+  cancelBtn: { marginTop: 14, height: 46, borderRadius: 14, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
+  cancelBtnText: { color: '#DC2626', fontSize: 14, fontWeight: '800' },
   root: { flex: 1 },
   loading: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   header: {

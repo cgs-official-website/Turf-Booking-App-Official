@@ -11,6 +11,7 @@ const {
   reportIssueSchema,
 } = require('../utils/validators');
 const { formatTurf } = require('./turfController');
+const cancellationPolicy = require('../utils/cancellationPolicy');
 
 /**
  * Format vendor profile object
@@ -1004,6 +1005,10 @@ const vendorController = {
             openTime,
             closeTime,
             slotDurationMins: Number(data.slotDurationMins) || 60,
+            ...(() => {
+              const h = cancellationPolicy.normalizeHours(data.cancellationHours);
+              return h === null || h === undefined ? {} : { cancellationHours: h };
+            })(),
           },
           images: Array.isArray(data.images) ? data.images : [],
           amenities,
@@ -1156,6 +1161,16 @@ const vendorController = {
       });
       if (pricingTouched) {
         cfg.pricing = pricing;
+        cfgChanged = true;
+      }
+
+      // Cancellation window (hours before slot start). null = default, 0 = no cancellation.
+      if (data.cancellationHours !== undefined) {
+        const hrs = cancellationPolicy.normalizeHours(data.cancellationHours);
+        if (hrs === undefined) {
+          return sendError(res, `Cancellation hours must be between 0 and ${cancellationPolicy.MAX_HOURS}`, 400, 'INVALID_CANCELLATION_HOURS');
+        }
+        if (hrs === null) delete cfg.cancellationHours; else cfg.cancellationHours = hrs;
         cfgChanged = true;
       }
       if (cfgChanged) updateData.slotConfig = cfg;

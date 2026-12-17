@@ -14,6 +14,7 @@ import { getImageUrl } from '../api/client';
 import useTheme from '../hooks/useTheme';
 import PrimaryButton from '../components/PrimaryButton';
 import SecondaryButton from '../components/SecondaryButton';
+import CancellationPolicyCard from '../components/CancellationPolicyCard';
 import { SPACING, RADIUS, FONT, SHADOW } from '../utils/theme';
 
 const PLACEHOLDER_IMG = 'https://images.unsplash.com/photo-1431324155629-1a6deb1dec8d?w=800';
@@ -249,6 +250,9 @@ export default function BookingConfirmScreen({ route, navigation }) {
             </View>
           </View>
         </View>
+
+        {/* ── Cancellation policy, shown before the user commits ── */}
+        <CancellationPolicyCard turf={turfData} style={{ marginBottom: 14 }} />
 
         {/* ── Choose Payment Method (Hand Cash vs Online Payment) ── */}
         <View style={[styles.detailsCard, { backgroundColor: C.card, borderColor: C.border }, SHADOW.subtle]}>

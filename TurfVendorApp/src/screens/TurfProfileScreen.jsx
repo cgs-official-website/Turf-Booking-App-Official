@@ -1,4 +1,4 @@
-// @theme-ready ✅
+
 import React, { useEffect, useState, useLayoutEffect } from 'react';
 import {
   View, Text, ScrollView, StyleSheet, TouchableOpacity,
@@ -33,6 +33,25 @@ const TIME_OPTIONS = Array.from({ length: 48 }, (_, i) => {
 });
 
 const DEFAULT_SPORTS = ['Cricket', 'Football', 'Basketball', 'Badminton', 'Tennis', 'Volleyball'];
+// Cancellation window options: hours before slot start. null = default (until slot starts), 0 = no cancellation.
+const CANCELLATION_OPTIONS = [
+  { value: 0, label: 'No cancellation' },
+  { value: 1, label: '1 hr' },
+  { value: 2, label: '2 hrs' },
+  { value: 3, label: '3 hrs' },
+  { value: 5, label: '5 hrs' },
+  { value: 6, label: '6 hrs' },
+  { value: 12, label: '12 hrs' },
+  { value: 24, label: '24 hrs' },
+  { value: 48, label: '48 hrs' },
+];
+const cancellationSummary = (h) => {
+  if (h === null || h === undefined || h === '') return 'Users can cancel any time before the slot starts.';
+  const n = Number(h);
+  if (n === 0) return 'Once you confirm a booking, the user cannot cancel it.';
+  return `Users can cancel a confirmed booking up to ${n} hour${n === 1 ? '' : 's'} before the slot starts.`;
+};
+
 const DEFAULT_AMENITIES = ['Floodlights', 'Parking', 'CCTV', 'Washroom', 'Water', 'Seating', 'Changing Room'];
 
 const TimePickerModal = ({ visible, initial, onClose, onSelect, colors, styles }) => (
@@ -102,6 +121,8 @@ const TurfProfileScreen = ({ navigation, route }) => {
   const [amenities, setAmenities] = useState(DEFAULT_AMENITIES);
   const [selectedAmenities, setSelectedAmenities] = useState(['Floodlights', 'Parking', 'Washroom', 'Water']);
   const [turfImages, setTurfImages] = useState([]);
+  const [cancellationHours, setCancellationHours] = useState(null); // null | 0..168
+  const [customCancelInput, setCustomCancelInput] = useState('');
   const [amenitiesEditMode, setAmenitiesEditMode] = useState(false);
 
   const [showAddSportModal, setShowAddSportModal] = useState(false);
@@ -149,6 +170,12 @@ const TurfProfileScreen = ({ navigation, route }) => {
       setSelectedAmenities(turf.amenities);
     }
     if (turf.images?.length) setTurfImages(turf.images);
+    const savedHours = turf.cancellationHours ?? turf.slotConfig?.cancellationHours ?? null;
+    setCancellationHours(savedHours === undefined ? null : savedHours);
+    setCustomCancelInput(
+      savedHours !== null && savedHours !== undefined && !CANCELLATION_OPTIONS.some((o) => o.value === savedHours)
+        ? String(savedHours) : ''
+    );
   }, [turf]);
 
   const pickSingleImage = (onPicked) => {
@@ -273,6 +300,7 @@ const TurfProfileScreen = ({ navigation, route }) => {
         selectedSports,
         amenities: selectedAmenities,
         selectedAmenities,
+        cancellationHours,
         images: turfImages,
       })).unwrap();
       Alert.alert('Profile Saved', 'Your turf sports and facilities have been updated.');
@@ -648,6 +676,50 @@ const TurfProfileScreen = ({ navigation, route }) => {
                 );
               })}
             </View>
+
+            {/* Cancellation Policy */}
+            <View style={[styles.imagesHeaderRow, { marginTop: 22 }]}>
+              <Text style={[styles.cardTitle, { color: colors.text }]}>Cancellation Policy</Text>
+            </View>
+            <Text style={[styles.helperText, { color: colors.textSecondary, marginBottom: 10 }]}>
+              Choose how many hours before the slot a customer may cancel a confirmed booking. This is shown to users on your turf page and at payment.
+            </Text>
+            <View style={styles.chipGrid}>
+              {CANCELLATION_OPTIONS.map((o) => {
+                const isSelected = cancellationHours === o.value;
+                return (
+                  <TouchableOpacity
+                    key={o.value}
+                    style={[
+                      styles.sportPill,
+                      { backgroundColor: colors.inputBg, borderColor: colors.border },
+                      isSelected && { backgroundColor: colors.primary, borderColor: colors.primary },
+                    ]}
+                    onPress={() => { setCancellationHours(o.value); setCustomCancelInput(''); }}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={[styles.sportPillText, { color: isSelected ? '#FFFFFF' : colors.text }]}>{o.label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            <TextInput
+              style={[styles.input, { backgroundColor: colors.inputBg, color: colors.text, borderColor: colors.border, marginTop: 10 }]}
+              placeholder="Or enter custom hours (1 - 168)"
+              placeholderTextColor={colors.textSecondary}
+              keyboardType="number-pad"
+              value={customCancelInput}
+              maxLength={3}
+              onChangeText={(t) => {
+                const digits = t.replace(/[^0-9]/g, '');
+                setCustomCancelInput(digits);
+                if (digits === '') { setCancellationHours(null); return; }
+                setCancellationHours(Math.min(168, Math.max(1, parseInt(digits, 10))));
+              }}
+            />
+            <Text style={[styles.helperText, { color: colors.primary, marginTop: 8, fontWeight: '600' }]}>
+              {cancellationSummary(cancellationHours)}
+            </Text>
 
             <View style={styles.imagesHeaderRow}>
               <Text style={[styles.cardTitle, { color: colors.text, marginTop: 22 }]}>Gallery Photos</Text>

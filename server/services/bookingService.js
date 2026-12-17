@@ -1,4 +1,5 @@
 const prisma = require('../config/prisma');
+const cancellationPolicy = require('../utils/cancellationPolicy');
 const { query } = require('../config/db');
 const { priceForRange, calculateRangePricing } = require('../utils/pricing');
 
@@ -202,6 +203,19 @@ function toApi(row, { turf, user } = {}) {
     user: user || null,
     userName: user?.name || null,
     userPhone: user?.phone || null,
+    cancellation: turf ? serializeCancellation(row, turf) : null,
+  };
+}
+
+function serializeCancellation(row, turf) {
+  const r = cancellationPolicy.evaluate(row, turf);
+  return {
+    canCancel: r.canCancel,
+    code: r.code,
+    message: r.message,
+    policyHours: r.hours,
+    policyLabel: r.policyLabel,
+    deadline: r.deadline ? r.deadline.toISOString() : null,
   };
 }
 
@@ -702,6 +716,16 @@ const bookingService = {
 
     if (!['pending', 'confirmed'].includes(booking.bookingStatus)) {
       throw new BookingError(`Cannot cancel booking with status '${booking.bookingStatus}'`, 409, 'INVALID_STATUS');
+    }
+
+    // Vendor-defined cancellation window applies to normal users; admins can always cancel.
+    const isAdmin = actor.role === 'admin' || actor.admin;
+    if (!isAdmin) {
+      const turfForPolicy = await prisma.turf.findUnique({ where: { id: booking.turfId } });
+      const verdict = cancellationPolicy.evaluate(booking, turfForPolicy);
+      if (!verdict.canCancel) {
+        throw new BookingError(verdict.message, 409, verdict.code);
+      }
     }
 
     const now = new Date();
