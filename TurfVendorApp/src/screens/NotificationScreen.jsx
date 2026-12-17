@@ -222,10 +222,17 @@ const NotificationScreen = ({ navigation }) => {
           prev.map((n) => (n.id === item.id ? { ...n, isRead: true, read: true } : n))
         );
         dispatch(fetchNotifications());
-      } catch (_) {}
+      } catch (_) { }
     }
 
-    if (item.type === 'tournament' || item.data?.screen === 'TournamentDetail' || item.raw?.data?.screen === 'TournamentDetail') {
+    const isReview =
+      item.data?.type === 'review' ||
+      item.data?.screen === 'Reviews' ||
+      /new review/i.test(item.title || '');
+
+    if (isReview) {
+      navigation.navigate('UserReviews');
+    } else if (item.type === 'tournament' || item.data?.screen === 'TournamentDetail' || item.raw?.data?.screen === 'TournamentDetail') {
       const tournamentId = item.data?.tournamentId || item.data?.id || item.raw?.data?.tournamentId || item.raw?.data?.id;
       const initialTab = item.data?.tab || item.raw?.data?.tab || (item.data?.action === 'tournament_registration' ? 'registrations' : undefined);
       if (tournamentId) {
@@ -272,7 +279,7 @@ const NotificationScreen = ({ navigation }) => {
                 await notificationsApi.markAllRead();
                 setServerNotifications((prev) => prev.map((n) => ({ ...n, isRead: true, read: true })));
                 dispatch(markAllNotificationsRead());
-              } catch (_) {}
+              } catch (_) { }
             }}
             activeOpacity={0.7}
           >

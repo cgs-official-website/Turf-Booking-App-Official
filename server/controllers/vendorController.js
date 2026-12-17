@@ -1408,45 +1408,48 @@ const vendorController = {
         return sendError(res, 'Access denied', 403, 'FORBIDDEN');
       }
 
-      const override = await prisma.slotOverride.findUnique({
-        where: { turfId_date: { turfId, date: dateStr } },
-      });
+      const isBlockAll = action === 'freeze_all' || action === 'block_all';
+      const isUnblockAll = action === 'unfreeze_all' || action === 'unblock_all';
+      const isUnblock = action === 'unfreeze' || action === 'unblock';
 
-      let blocked = Array.isArray(override?.blockedSlots) ? [...override.blockedSlots] : [];
-
-      if (action === 'unfreeze_all' || action === 'unblock_all') {
-        blocked = [];
-      } else if (action === 'freeze_all' || action === 'block_all') {
-        const open = turf.slotConfig?.openTime || '06:00';
-        const close = turf.slotConfig?.closeTime || '23:00';
-        const duration = Number(turf.slotConfig?.slotDurationMins) || 60;
-        const [openH = 6, openM = 0] = String(open).split(':').map(Number);
-        const [closeH = 23, closeM = 0] = String(close).split(':').map(Number);
-        const startMin = openH * 60 + openM;
-        const endMin = closeH * 60 + closeM;
-        const allTimes = [];
-        for (let m = startMin; m < endMin; m += duration) {
-          const sH = String(Math.floor(m / 60)).padStart(2, '0');
-          const sM = String(m % 60).padStart(2, '0');
-          allTimes.push(`${sH}:${sM}`);
+      if (isBlockAll || isUnblockAll) {
+        const blocked = [];
+        if (isBlockAll) {
+          const open = turf.slotConfig?.openTime || '06:00';
+          const close = turf.slotConfig?.closeTime || '23:00';
+          const duration = Number(turf.slotConfig?.slotDurationMins) || 60;
+          const [openH = 6, openM = 0] = String(open).split(':').map(Number);
+          const [closeH = 23, closeM = 0] = String(close).split(':').map(Number);
+          for (let m = openH * 60 + openM; m < closeH * 60 + closeM; m += duration) {
+            blocked.push(`${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
+          }
         }
-        blocked = allTimes;
-      } else if (action === 'unfreeze' || action === 'unblock') {
-        blocked = blocked.filter((t) => t !== startTime);
-      } else {
-        if (startTime && !blocked.includes(startTime)) blocked.push(startTime);
+        await prisma.slotOverride.upsert({
+          where: { turfId_date: { turfId, date: dateStr } },
+          update: { blockedSlots: blocked },
+          create: { turfId, date: dateStr, blockedSlots: blocked, priceOverrides: {} },
+        });
+      } else if (startTime) {
+        // One SQL statement per change. The app sends many of these at the same
+        // moment ("Block All"), and read-then-save made them overwrite each other.
+        const slot = String(startTime);
+        if (isUnblock) {
+          const slotKey = `${slot}-${req.body.endTime || ''}`;
+          await prisma.$executeRaw`
+            UPDATE slot_overrides
+            SET blocked_slots = (COALESCE(blocked_slots, '[]'::jsonb) - ${slot}::text) - ${slotKey}::text,
+                updated_at = now()
+            WHERE turf_id = ${turfId} AND date = ${dateStr}`;
+        } else {
+          await prisma.$executeRaw`
+            INSERT INTO slot_overrides (turf_id, date, blocked_slots, price_overrides, updated_at)
+            VALUES (${turfId}, ${dateStr}, jsonb_build_array(${slot}::text), '{}'::jsonb, now())
+            ON CONFLICT (turf_id, date) DO UPDATE
+            SET blocked_slots = (COALESCE(slot_overrides.blocked_slots, '[]'::jsonb) - ${slot}::text)
+                                || jsonb_build_array(${slot}::text),
+                updated_at = now()`;
+        }
       }
-
-      await prisma.slotOverride.upsert({
-        where: { turfId_date: { turfId, date: dateStr } },
-        update: { blockedSlots: blocked },
-        create: {
-          turfId,
-          date: dateStr,
-          blockedSlots: blocked,
-          priceOverrides: {},
-        },
-      });
 
       await cacheService.invalidateSlots(turfId, dateStr);
       await cacheService.del(`vendor:dashboard:${uid}`);
@@ -1454,7 +1457,7 @@ const vendorController = {
       return sendSuccess(res, {
         date: dateStr,
         startTime,
-        status: action === 'unfreeze' ? 'available' : 'frozen',
+        status: isUnblock || isUnblockAll ? 'available' : 'frozen',
       });
     } catch (err) {
       console.error('freezeSlot error:', err);

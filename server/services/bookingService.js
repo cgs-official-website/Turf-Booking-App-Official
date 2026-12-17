@@ -297,6 +297,18 @@ const bookingService = {
 
     const bookingDateStr = String(payload.date).slice(0, 10);
 
+    // Refuse slots the vendor has blocked (the player's screen may be out of date)
+    const blockRow = await prisma.slotOverride.findUnique({
+      where: { turfId_date: { turfId: turf.id, date: bookingDateStr } },
+    });
+    const isBlocked = (Array.isArray(blockRow?.blockedSlots) ? blockRow.blockedSlots : []).some((entry) => {
+      const start = String(entry).split('-')[0];
+      return start >= payload.startTime && start < payload.endTime;
+    });
+    if (isBlocked) {
+      throw new BookingError('This slot is blocked by the turf owner', 409, 'SLOT_BLOCKED');
+    }
+
     // Fetch active offers for this turf and date
     let activeOffers = [];
     try {
@@ -649,6 +661,12 @@ const bookingService = {
     }
 
     const now = new Date();
+    const { dateStr, timeStr } = getKolkataTimeInfo(now);
+    const bookingDay = booking.bookingDate.toISOString().slice(0, 10);
+    if (status === 'confirmed' && (bookingDay < dateStr || (bookingDay === dateStr && booking.endTime <= timeStr))) {
+      throw new BookingError('This slot time is over, so the request can no longer be accepted', 409, 'SLOT_EXPIRED');
+    }
+
     const updateResult = await prisma.booking.updateMany({
       where: {
         bookingId,
@@ -1043,6 +1061,37 @@ const bookingService = {
     }
 
     return completedCount;
+  },
+
+  /**
+   * Cron Job: Reject requests the vendor did not answer before the slot ended.
+   * Returns the rejected rows so users and vendors can be refreshed/notified.
+   */
+  async autoRejectExpiredRequests(now = new Date()) {
+    const { dateStr, timeStr } = getKolkataTimeInfo(now);
+    const today = new Date(`${dateStr}T00:00:00.000Z`);
+
+    const candidates = await prisma.booking.findMany({
+      where: {
+        bookingStatus: 'pending',
+        OR: [{ bookingDate: { lt: today } }, { bookingDate: today, endTime: { lte: timeStr } }],
+      },
+      take: 200,
+    });
+
+    const rejected = [];
+    for (const item of candidates) {
+      const result = await prisma.booking.updateMany({
+        where: { bookingId: item.bookingId, bookingStatus: 'pending' },
+        data: {
+          bookingStatus: 'rejected',
+          rejectionReason: 'Not accepted before the slot time ended',
+          updatedAt: new Date(),
+        },
+      });
+      if (result.count === 1) rejected.push(item);
+    }
+    return rejected;
   },
 
   /**

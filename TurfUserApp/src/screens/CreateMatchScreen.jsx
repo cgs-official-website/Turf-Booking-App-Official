@@ -1,100 +1,120 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useCallback, useMemo } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, TextInput,
-  TouchableOpacity, Modal, FlatList, ActivityIndicator, Image,
+  View, Text, StyleSheet, ScrollView,
+  TouchableOpacity, Modal, FlatList, ActivityIndicator, Alert,
 } from 'react-native';
 import Feather from 'react-native-vector-icons/Feather';
 import { SPACING, RADIUS, FONT, SHADOW } from '../utils/theme';
 import useTheme from '../hooks/useTheme';
 import { getSportIconComponent } from '../components/SportChip';
 import { matchStorage } from '../utils/matchStorage';
-import { turfsApi } from '../api/turfs';
+import { client } from '../api/client';
+import { useFocusEffect } from '@react-navigation/native';
 import PrimaryButton from '../components/PrimaryButton';
 
 const ALL_SPORTS = ['Cricket', 'Football', 'Badminton', 'Volleyball', 'Basketball', 'Tennis'];
 
-const DEFAULT_STADIUMS = [];
+// "2026-12-17" -> "17 Dec"
+const shortDate = (d) => {
+  const [, m, day] = String(d).split('-').map(Number);
+  return `${day} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]}`;
+};
+
+// "19:00" -> "7:00 PM"
+const time12 = (t) => {
+  const [h, m] = String(t).split(':').map(Number);
+  return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h % 24 >= 12 ? 'PM' : 'AM'}`;
+};
 
 export default function CreateMatchScreen({ route, navigation }) {
   const params = route.params || {};
   const { C, dark } = useTheme();
 
-  const [place, setPlace] = useState(params.venue || params.place || '');
-  const [selectedTurf, setSelectedTurf] = useState(null);
-  const [turfModal, setTurfModal] = useState(false);
-  const [turfsList, setTurfsList] = useState([]);
-  const [loadingTurfs, setLoadingTurfs] = useState(false);
-  const [turfSearch, setTurfSearch] = useState('');
-  const [customVenueInput, setCustomVenueInput] = useState('');
+  const [slots, setSlots] = useState([]);
+  const [upcoming, setUpcoming] = useState(null);
+  const [graceMinutes, setGraceMinutes] = useState(20);
+  const [selectedId, setSelectedId] = useState(params.bookingId || null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
-  const [sport, setSport] = useState(params.sport || 'Cricket');
+  const [sport, setSport] = useState(params.sport || null);
   const [sportModal, setSportModal] = useState(false);
-  const [date, setDate] = useState(params.date ? String(params.date) : 'Today');
-  const [time, setTime] = useState(params.time || '07:00 PM');
 
   const [strangers, setStrangers] = useState(null); // 'yes' | 'no'
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    setLoadingTurfs(true);
-    turfsApi.getTurfs({ limit: 50 })
-      .then((res) => {
-        const list = res?.items || res?.turfs || res?.data || (Array.isArray(res) ? res : []);
-        setTurfsList(Array.isArray(list) ? list : []);
-      })
-      .catch((err) => {
-        console.warn('Failed to load turfs for match:', err);
-        setTurfsList([]);
-      })
-      .finally(() => setLoadingTurfs(false));
+  const loadSlots = useCallback(async () => {
+    setLoadError('');
+    try {
+      const res = await client.get('/matches/eligible-bookings');
+      setSlots(res?.eligible || []);
+      setUpcoming(res?.upcoming || null);
+      if (res?.graceMinutes) setGraceMinutes(res.graceMinutes);
+    } catch (err) {
+      setSlots([]);
+      setLoadError(err.message || 'Could not load your bookings');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  const filteredTurfs = useMemo(() => {
-    if (!turfSearch.trim()) return turfsList;
-    const q = turfSearch.toLowerCase();
-    return turfsList.filter((t) =>
-      (t.name && t.name.toLowerCase().includes(q)) ||
-      (t.city && t.city.toLowerCase().includes(q)) ||
-      (t.address && t.address.toLowerCase().includes(q))
-    );
-  }, [turfsList, turfSearch]);
+  useFocusEffect(useCallback(() => { loadSlots(); }, [loadSlots]));
 
-  // Only show sports available at the selected turf; fall back to full list if no turf or no sport data
+  // The tapped booking if it is open now, otherwise the first open one.
+  const slot = slots.find((x) => x.bookingId === selectedId)
+    || (params.bookingId ? null : slots[0])
+    || null;
+
+  // Only the sports offered by the booked turf; full list if the turf has none saved
   const availableSports = useMemo(() => {
-    if (!selectedTurf) return ALL_SPORTS;
-    const turfSports = selectedTurf.sports || selectedTurf.sportTypes;
+    const turfSports = slot?.turfSports;
     if (!Array.isArray(turfSports) || turfSports.length === 0) return ALL_SPORTS;
-
-    // Normalise casing: match against canonical list
-    const normalised = turfSports.map((s) => {
+    return Array.from(new Set(turfSports.map((s) => {
       const lower = String(s).trim().toLowerCase();
       return ALL_SPORTS.find((a) => a.toLowerCase() === lower) || s;
-    }).filter(Boolean);
+    })));
+  }, [slot]);
 
-    const uniqueList = Array.from(new Set(normalised));
-    return uniqueList.length > 0 ? uniqueList : ALL_SPORTS;
-  }, [selectedTurf]);
+  const findSport = (name) =>
+    availableSports.find((a) => a.toLowerCase() === String(name || '').toLowerCase());
+  const activeSport = findSport(sport) || findSport(slot?.sport) || availableSports[0];
 
-  const canProceed = place.trim().length > 0 && sport && strangers !== null;
+  const existing = slot?.existingMatch;
+  const canProceed = Boolean(slot) && (Boolean(existing) || strangers !== null);
 
   const handleNext = async () => {
     if (!canProceed || saving) return;
+    if (existing) {
+      navigation.navigate('Match', { matchId: existing.id });
+      return;
+    }
     setSaving(true);
     try {
       const match = await matchStorage.createMatch({
-        bookingId: params.bookingId || null,
-        turfId: selectedTurf?.id || selectedTurf?._id || null,
-        place,
-        sport,
-        date,
-        time,
+        bookingId: slot.bookingId,
+        turfId: slot.turfId,
+        place: slot.turfName,
+        sport: activeSport,
+        date: slot.date,
+        time: `${slot.startTime} - ${slot.endTime}`,
         playWithStrangers: strangers === 'yes',
       });
       navigation.navigate('SelectPlayers', { matchId: match.id });
+    } catch (err) {
+      Alert.alert('Match not created', err.message || 'Please try again');
+      loadSlots();
     } finally {
       setSaving(false);
     }
   };
+
+  const lockedField = (icon, value) => (
+    <View style={[styles.inputBox, { backgroundColor: C.card, borderColor: C.border }]}>
+      <Feather name={icon} size={16} color={C.primary} style={{ marginRight: 8 }} />
+      <Text style={[styles.inputText, { color: C.text, flex: 1 }]} numberOfLines={1}>{value}</Text>
+      <Feather name="lock" size={14} color={C.caption} />
+    </View>
+  );
 
   return (
     <View style={[styles.root, { backgroundColor: C.bg }]}>
@@ -121,249 +141,123 @@ export default function CreateMatchScreen({ route, navigation }) {
       <ScrollView contentContainerStyle={{ padding: SPACING.lg, paddingBottom: 60 }} showsVerticalScrollIndicator={false}>
         <Text style={[styles.sectionTitle, { color: C.text }]}>Match Configuration</Text>
 
-        <Text style={[styles.label, { color: C.text }]}>Venue / Stadium</Text>
-        <TouchableOpacity
-          style={[styles.inputBox, { backgroundColor: C.card, borderColor: place ? C.primary : C.border }]}
-          onPress={() => setTurfModal(true)}
-          activeOpacity={0.8}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
-            <Feather name="map-pin" size={16} color={C.primary} style={{ marginRight: 8 }} />
-            <Text style={[styles.inputText, { color: place ? C.text : C.caption }]} numberOfLines={1}>
-              {place || 'Select ground / stadium'}
+        {loading ? (
+          <ActivityIndicator color={C.primary} style={{ marginTop: 40 }} />
+        ) : !slot ? (
+          <View style={[styles.emptyBox, { backgroundColor: C.card, borderColor: C.border }]}>
+            <Feather name="calendar" size={32} color={C.primary} />
+            <Text style={[styles.emptyTitle, { color: C.text }]}>
+              {loadError ? 'Could not load bookings' : 'No booking open right now'}
             </Text>
-          </View>
-          <Feather name="chevron-down" size={18} color={C.subtext} />
-        </TouchableOpacity>
-
-        <Text style={[styles.label, { color: C.text }]}>Sport Category</Text>
-        <TouchableOpacity
-          style={[styles.inputBox, { backgroundColor: C.card, borderColor: C.border }]}
-          onPress={() => setSportModal(true)}
-          activeOpacity={0.8}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, paddingRight: 8 }}>
-            {getSportIconComponent(sport, 16, C.primary)}
-            <Text style={[styles.inputText, { marginLeft: 8, color: C.text }]} numberOfLines={1}>
-              {sport || 'Choose sport'}
+            <Text style={[styles.emptyText, { color: C.subtext }]}>
+              {loadError || `You can create a match from your slot start time until ${graceMinutes} minutes after it ends.`}
             </Text>
+            {!loadError && upcoming && (
+              <Text style={[styles.emptyText, { color: C.text, fontWeight: '700' }]}>
+                Next: {upcoming.turfName}, {shortDate(upcoming.date)} at {time12(upcoming.startTime)}
+              </Text>
+            )}
+            <PrimaryButton
+              title={loadError ? 'Try Again' : 'Book a Slot'}
+              onPress={loadError ? loadSlots : () => navigation.navigate('Explore')}
+              style={{ marginTop: 16, alignSelf: 'stretch' }}
+            />
           </View>
-          <Feather name="chevron-down" size={18} color={C.subtext} />
-        </TouchableOpacity>
+        ) : (
+          <>
+            {slots.length > 1 && slots.map((x) => (
+              <TouchableOpacity
+                key={x.bookingId}
+                style={[styles.slotChip, { borderColor: x.bookingId === slot.bookingId ? C.primary : C.border, backgroundColor: C.card }]}
+                onPress={() => setSelectedId(x.bookingId)}
+              >
+                <Text style={{ color: C.text, fontWeight: '700', fontSize: 12 }}>
+                  {x.turfName} • {time12(x.startTime)} - {time12(x.endTime)}
+                </Text>
+              </TouchableOpacity>
+            ))}
 
-        <View style={styles.row2}>
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.label, { color: C.text }]}>Game Date</Text>
-            <View style={[styles.inputBox, { backgroundColor: C.card, borderColor: C.border }]}>
-              <TextInput
-                style={[styles.inputText, { color: C.text, paddingVertical: 0 }]}
-                value={date}
-                onChangeText={setDate}
-                placeholder="e.g. Today or 2026-10-10"
-                placeholderTextColor={C.caption}
-              />
-              <Feather name="calendar" size={16} color={C.primary} />
+            <Text style={[styles.label, { color: C.text }]}>Venue / Stadium</Text>
+            {lockedField('map-pin', slot.turfName)}
+
+            <Text style={[styles.label, { color: C.text }]}>Sport Category</Text>
+            <TouchableOpacity
+              style={[styles.inputBox, { backgroundColor: C.card, borderColor: C.border }]}
+              onPress={() => setSportModal(true)}
+              disabled={Boolean(existing)}
+              activeOpacity={0.8}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, paddingRight: 8 }}>
+                {getSportIconComponent(activeSport, 16, C.primary)}
+                <Text style={[styles.inputText, { marginLeft: 8, color: C.text }]} numberOfLines={1}>
+                  {activeSport}
+                </Text>
+              </View>
+              <Feather name="chevron-down" size={18} color={C.subtext} />
+            </TouchableOpacity>
+
+            <View style={styles.row2}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.label, { color: C.text }]}>Game Date</Text>
+                {lockedField('calendar', shortDate(slot.date))}
+              </View>
+              <View style={{ width: SPACING.md }} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.label, { color: C.text }]}>Match Time</Text>
+                {lockedField('clock', time12(slot.startTime))}
+              </View>
             </View>
-          </View>
-          <View style={{ width: SPACING.md }} />
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.label, { color: C.text }]}>Match Time</Text>
-            <View style={[styles.inputBox, { backgroundColor: C.card, borderColor: C.border }]}>
-              <TextInput
-                style={[styles.inputText, { color: C.text, paddingVertical: 0 }]}
-                value={time}
-                onChangeText={setTime}
-                placeholder="e.g. 07:00 PM"
-                placeholderTextColor={C.caption}
-              />
-              <Feather name="clock" size={16} color={C.primary} />
-            </View>
-          </View>
-        </View>
+          </>
+        )}
 
-        {/* Play with strangers */}
-        <Text style={[styles.label, { marginTop: SPACING.lg, color: C.text }]}>
-          Open to Public Players?
-        </Text>
-        <Text style={[styles.sublabel, { color: C.subtext }]}>
-          Allow other players in your city to request joining this match room
-        </Text>
-        <View style={styles.toggleRow}>
-          <TouchableOpacity
-            style={[
-              styles.toggleBtn,
-              { backgroundColor: strangers === 'yes' ? C.primary : C.card, borderColor: strangers === 'yes' ? C.primary : C.border },
-            ]}
-            onPress={() => setStrangers('yes')}
-            activeOpacity={0.8}
-          >
-            <Text style={[styles.toggleText, { color: strangers === 'yes' ? '#FFFFFF' : C.text }]}>
-              Yes, Open Match
+        {!loading && slot && !existing && (
+          <>
+            {/* Play with strangers */}
+            <Text style={[styles.label, { marginTop: SPACING.lg, color: C.text }]}>
+              Open to Public Players?
             </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[
-              styles.toggleBtn,
-              { backgroundColor: strangers === 'no' ? C.primary : C.card, borderColor: strangers === 'no' ? C.primary : C.border },
-            ]}
-            onPress={() => setStrangers('no')}
-            activeOpacity={0.8}
-          >
-            <Text style={[styles.toggleText, { color: strangers === 'no' ? '#FFFFFF' : C.text }]}>
-              No, Private Squad
+            <Text style={[styles.sublabel, { color: C.subtext }]}>
+              Allow other players in your city to request joining this match room
             </Text>
-          </TouchableOpacity>
-        </View>
+            <View style={styles.toggleRow}>
+              <TouchableOpacity
+                style={[
+                  styles.toggleBtn,
+                  { backgroundColor: strangers === 'yes' ? C.primary : C.card, borderColor: strangers === 'yes' ? C.primary : C.border },
+                ]}
+                onPress={() => setStrangers('yes')}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.toggleText, { color: strangers === 'yes' ? '#FFFFFF' : C.text }]}>
+                  Yes, Open Match
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.toggleBtn,
+                  { backgroundColor: strangers === 'no' ? C.primary : C.card, borderColor: strangers === 'no' ? C.primary : C.border },
+                ]}
+                onPress={() => setStrangers('no')}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.toggleText, { color: strangers === 'no' ? '#FFFFFF' : C.text }]}>
+                  No, Private Squad
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </>
+        )}
       </ScrollView>
 
       {/* Footer CTA */}
       <View style={[styles.footer, { backgroundColor: C.card, borderTopColor: C.border }]}>
         <PrimaryButton
-          title="Continue to Select Players →"
+          title={existing ? 'Continue Your Match →' : 'Continue to Select Players →'}
           onPress={handleNext}
           loading={saving}
           disabled={!canProceed}
         />
       </View>
-
-      {/* Venue selection modal */}
-      <Modal visible={turfModal} transparent animationType="slide" onRequestClose={() => setTurfModal(false)}>
-        <TouchableOpacity
-          style={styles.modalOverlay}
-          activeOpacity={1}
-          onPress={() => setTurfModal(false)}
-        >
-          <View
-            style={[
-              styles.turfModalBox,
-              { backgroundColor: C.card, borderColor: C.border },
-              SHADOW.floating,
-            ]}
-            onStartShouldSetResponder={() => true}
-          >
-            <View style={styles.modalHeaderRow}>
-              <Text style={[styles.modalTitle, { color: C.text, marginBottom: 0 }]}>Select Venue / Stadium</Text>
-              <TouchableOpacity onPress={() => setTurfModal(false)}>
-                <Feather name="x" size={20} color={C.subtext} />
-              </TouchableOpacity>
-            </View>
-
-            {/* Search ground */}
-            <View style={[styles.searchBox, { backgroundColor: dark ? '#18273D' : '#F1F5F9', borderColor: C.border }]}>
-              <Feather name="search" size={16} color={C.subtext} style={{ marginRight: 8 }} />
-              <TextInput
-                style={[styles.searchInput, { color: C.text }]}
-                placeholder="Search stadium or city..."
-                placeholderTextColor={C.caption}
-                value={turfSearch}
-                onChangeText={setTurfSearch}
-              />
-              {turfSearch.length > 0 && (
-                <TouchableOpacity onPress={() => setTurfSearch('')}>
-                  <Feather name="x-circle" size={16} color={C.subtext} />
-                </TouchableOpacity>
-              )}
-            </View>
-
-            {loadingTurfs ? (
-              <View style={{ padding: 24, alignItems: 'center' }}>
-                <ActivityIndicator color={C.primary} />
-                <Text style={{ color: C.subtext, marginTop: 8 }}>Loading available stadiums...</Text>
-              </View>
-            ) : (
-              <FlatList
-                data={filteredTurfs}
-                keyExtractor={(item) => String(item.id || item._id)}
-                style={{ maxHeight: 280 }}
-                showsVerticalScrollIndicator={false}
-                ListEmptyComponent={
-                  <View style={{ padding: 20, alignItems: 'center' }}>
-                    <Text style={{ color: C.subtext }}>No stadiums found</Text>
-                  </View>
-                }
-                renderItem={({ item }) => {
-                  const isSelected = place === item.name;
-                  const loc = item.address || item.city || item.location?.city || '';
-                  return (
-                    <TouchableOpacity
-                      style={[
-                        styles.turfOptionRow,
-                        {
-                          borderBottomColor: C.border,
-                          backgroundColor: isSelected ? C.primaryLight : 'transparent',
-                        },
-                      ]}
-                      onPress={() => {
-                        setPlace(item.name);
-                        setSelectedTurf(item);
-                        const tSports = item.sports || item.sportTypes || [];
-                        if (Array.isArray(tSports) && tSports.length > 0) {
-                          const matchedList = tSports.map((s) => {
-                            const lower = String(s).trim().toLowerCase();
-                            return ALL_SPORTS.find((a) => a.toLowerCase() === lower) || s;
-                          }).filter(Boolean);
-                          if (matchedList.length > 0 && !matchedList.includes(sport)) {
-                            setSport(matchedList[0]);
-                          }
-                        }
-                        setTurfModal(false);
-                      }}
-                      activeOpacity={0.7}
-                    >
-                      <View style={{ flex: 1, paddingRight: 8 }}>
-                        <Text style={[styles.turfRowName, { color: C.text }]}>{item.name}</Text>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 3, flexWrap: 'wrap', gap: 6 }}>
-                          {!!loc && (
-                            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                              <Feather name="map-pin" size={12} color={C.subtext} style={{ marginRight: 4 }} />
-                              <Text style={[styles.turfRowLoc, { color: C.subtext }]} numberOfLines={1}>{loc}</Text>
-                            </View>
-                          )}
-                          {Array.isArray(item.sports || item.sportTypes) && (item.sports || item.sportTypes).length > 0 && (
-                            <Text style={{ fontSize: 11, color: C.primary, fontWeight: '700' }}>
-                              • {(item.sports || item.sportTypes).join(', ')}
-                            </Text>
-                          )}
-                        </View>
-                      </View>
-                      {isSelected ? (
-                        <Feather name="check-circle" size={20} color={C.primary} />
-                      ) : (
-                        <Feather name="chevron-right" size={18} color={C.subtext} />
-                      )}
-                    </TouchableOpacity>
-                  );
-                }}
-              />
-            )}
-
-            {/* Custom ground input option */}
-            <View style={[styles.customGroundWrap, { borderTopColor: C.border }]}>
-              <Text style={[styles.customGroundLabel, { color: C.subtext }]}>Or enter custom stadium name:</Text>
-              <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
-                <TextInput
-                  style={[styles.customGroundInput, { backgroundColor: dark ? '#18273D' : '#F1F5F9', color: C.text, borderColor: C.border }]}
-                  placeholder="e.g. City Sports Complex"
-                  placeholderTextColor={C.caption}
-                  value={customVenueInput}
-                  onChangeText={setCustomVenueInput}
-                />
-                <TouchableOpacity
-                  style={[styles.customApplyBtn, { backgroundColor: C.primary, opacity: customVenueInput.trim() ? 1 : 0.5 }]}
-                  disabled={!customVenueInput.trim()}
-                  onPress={() => {
-                    setPlace(customVenueInput.trim());
-                    setSelectedTurf(null);
-                    setTurfModal(false);
-                  }}
-                >
-                  <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>Apply</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          </View>
-        </TouchableOpacity>
-      </Modal>
 
       {/* Sport selection modal */}
       <Modal visible={sportModal} transparent animationType="fade" onRequestClose={() => setSportModal(false)}>
@@ -374,9 +268,9 @@ export default function CreateMatchScreen({ route, navigation }) {
         >
           <View style={[styles.modalBox, { backgroundColor: C.card, borderColor: C.border }, SHADOW.floating]}>
             <Text style={[styles.modalTitle, { color: C.text }]}>Select Sport</Text>
-            {selectedTurf && availableSports.length < ALL_SPORTS.length && (
+            {availableSports.length < ALL_SPORTS.length && (
               <Text style={{ fontSize: 11, color: '#64748B', marginBottom: 6, textAlign: 'center' }}>
-                Showing sports available at {place}
+                Showing sports available at {slot?.turfName}
               </Text>
             )}
             <FlatList
@@ -394,7 +288,7 @@ export default function CreateMatchScreen({ route, navigation }) {
                     </View>
                     <Text style={[styles.sportRowText, { color: C.text }]}>{item}</Text>
                   </View>
-                  {sport === item && <Feather name="check" size={18} color={C.primary} />}
+                  {activeSport === item && <Feather name="check" size={18} color={C.primary} />}
                 </TouchableOpacity>
               )}
             />
@@ -408,37 +302,41 @@ export default function CreateMatchScreen({ route, navigation }) {
 }
 
 const styles = StyleSheet.create({
-  root:        { flex: 1 },
-  header:      { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: SPACING.lg, paddingTop: 52, paddingBottom: 12 },
-  backBtn:     { width: 38, height: 38, borderRadius: 19, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
+  emptyBox: { alignItems: 'center', borderWidth: 1.5, borderRadius: RADIUS.lg, padding: 24, marginTop: 12 },
+  emptyTitle: { fontSize: 16, fontWeight: '800', marginTop: 12 },
+  emptyText: { fontSize: 13, textAlign: 'center', marginTop: 8 },
+  slotChip: { borderWidth: 1.5, borderRadius: RADIUS.lg, padding: 12, marginBottom: 8 },
+  root: { flex: 1 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: SPACING.lg, paddingTop: 52, paddingBottom: 12 },
+  backBtn: { width: 38, height: 38, borderRadius: 19, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   headerTitle: { ...FONT.h2, fontSize: 18, fontWeight: '800' },
-  stepsRow:    { flexDirection: 'row', gap: 6, paddingHorizontal: SPACING.lg, marginBottom: 12 },
-  stepBar:     { flex: 1, height: 4, borderRadius: 2 },
-  sectionTitle:{ ...FONT.h2, fontSize: 18, fontWeight: '800', marginBottom: 12 },
-  label:       { fontSize: 13, fontWeight: '700', marginTop: 12, marginBottom: 6 },
-  sublabel:    { fontSize: 12, marginBottom: 8 },
-  inputBox:    { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderWidth: 1.5, borderRadius: RADIUS.lg, paddingHorizontal: 14, height: 50 },
-  inputText:   { fontSize: 14, flex: 1 },
-  row2:        { flexDirection: 'row', marginTop: 4 },
-  toggleRow:   { flexDirection: 'row', gap: 10, marginTop: 4 },
-  toggleBtn:   { flex: 1, borderWidth: 1.5, borderRadius: RADIUS.lg, paddingVertical: 14, alignItems: 'center' },
-  toggleText:  { fontWeight: '800', fontSize: 13 },
-  footer:      { padding: SPACING.lg, borderTopWidth: 1 },
-  modalOverlay:{ flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.65)', justifyContent: 'center', padding: SPACING.lg },
-  modalBox:    { borderRadius: RADIUS.xxl, padding: 20, borderWidth: 1 },
-  turfModalBox:{ borderRadius: RADIUS.xxl, padding: 20, borderWidth: 1, maxHeight: '80%' },
-  modalHeaderRow:{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 },
-  modalTitle:  { ...FONT.h2, fontSize: 18, fontWeight: '800', marginBottom: 14 },
-  searchBox:   { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: RADIUS.md, paddingHorizontal: 12, height: 44, marginBottom: 12 },
+  stepsRow: { flexDirection: 'row', gap: 6, paddingHorizontal: SPACING.lg, marginBottom: 12 },
+  stepBar: { flex: 1, height: 4, borderRadius: 2 },
+  sectionTitle: { ...FONT.h2, fontSize: 18, fontWeight: '800', marginBottom: 12 },
+  label: { fontSize: 13, fontWeight: '700', marginTop: 12, marginBottom: 6 },
+  sublabel: { fontSize: 12, marginBottom: 8 },
+  inputBox: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderWidth: 1.5, borderRadius: RADIUS.lg, paddingHorizontal: 14, height: 50 },
+  inputText: { fontSize: 14, flex: 1 },
+  row2: { flexDirection: 'row', marginTop: 4 },
+  toggleRow: { flexDirection: 'row', gap: 10, marginTop: 4 },
+  toggleBtn: { flex: 1, borderWidth: 1.5, borderRadius: RADIUS.lg, paddingVertical: 14, alignItems: 'center' },
+  toggleText: { fontWeight: '800', fontSize: 13 },
+  footer: { padding: SPACING.lg, borderTopWidth: 1 },
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.65)', justifyContent: 'center', padding: SPACING.lg },
+  modalBox: { borderRadius: RADIUS.xxl, padding: 20, borderWidth: 1 },
+  turfModalBox: { borderRadius: RADIUS.xxl, padding: 20, borderWidth: 1, maxHeight: '80%' },
+  modalHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 },
+  modalTitle: { ...FONT.h2, fontSize: 18, fontWeight: '800', marginBottom: 14 },
+  searchBox: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: RADIUS.md, paddingHorizontal: 12, height: 44, marginBottom: 12 },
   searchInput: { flex: 1, fontSize: 14, paddingVertical: 0 },
-  turfOptionRow:{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 12, paddingHorizontal: 8, borderBottomWidth: 1, borderRadius: RADIUS.sm },
+  turfOptionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 12, paddingHorizontal: 8, borderBottomWidth: 1, borderRadius: RADIUS.sm },
   turfRowName: { fontSize: 15, fontWeight: '800' },
-  turfRowLoc:  { fontSize: 12 },
-  customGroundWrap:{ marginTop: 12, paddingTop: 12, borderTopWidth: 1 },
-  customGroundLabel:{ fontSize: 12, fontWeight: '600' },
-  customGroundInput:{ flex: 1, height: 42, borderWidth: 1, borderRadius: RADIUS.md, paddingHorizontal: 12, fontSize: 13 },
-  customApplyBtn:{ paddingHorizontal: 16, height: 42, borderRadius: RADIUS.md, alignItems: 'center', justifyContent: 'center' },
-  sportRow:    { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 12, borderBottomWidth: 1 },
-  sportIconWrap:{ width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', marginRight: 12 },
-  sportRowText:{ fontSize: 15, fontWeight: '700' },
+  turfRowLoc: { fontSize: 12 },
+  customGroundWrap: { marginTop: 12, paddingTop: 12, borderTopWidth: 1 },
+  customGroundLabel: { fontSize: 12, fontWeight: '600' },
+  customGroundInput: { flex: 1, height: 42, borderWidth: 1, borderRadius: RADIUS.md, paddingHorizontal: 12, fontSize: 13 },
+  customApplyBtn: { paddingHorizontal: 16, height: 42, borderRadius: RADIUS.md, alignItems: 'center', justifyContent: 'center' },
+  sportRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 12, borderBottomWidth: 1 },
+  sportIconWrap: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', marginRight: 12 },
+  sportRowText: { fontSize: 15, fontWeight: '700' },
 });

@@ -905,7 +905,11 @@ const TournamentMatchesScreen = ({ route, navigation }) => {
       <LiveScoreboardModal
         visible={Boolean(scoreboardMatch)}
         onClose={() => setScoreboardMatch(null)}
-        match={scoreboardMatch}
+        match={
+          (tournament?.bracket?.rounds || [])
+            .flatMap((r) => r.matches || [])
+            .find((m) => m.id === scoreboardMatch?.id) || scoreboardMatch
+        }
       />
 
       {/* Tournament Awards & Leaderboards Modal */}

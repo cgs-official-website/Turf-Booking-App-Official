@@ -1,5 +1,7 @@
 const cron = require('node-cron');
 const bookingService = require('../services/bookingService');
+const cacheService = require('../services/cacheService');
+const notificationService = require('../services/notificationService');
 
 /**
  * Scheduled Background Jobs using node-cron
@@ -14,6 +16,25 @@ const initCronJobs = () => {
       const completedCount = await bookingService.autoCompleteConfirmedBookings(now);
       if (completedCount > 0) {
         console.log(`⏱️ Auto-completed ${completedCount} booking(s)`);
+      }
+
+      // ── Auto-reject unanswered requests whose slot is over ──
+      const rejected = await bookingService.autoRejectExpiredRequests(now);
+      for (const b of rejected) {
+        const date = b.bookingDate.toISOString().slice(0, 10);
+        await cacheService.invalidateSlots(b.turfId, date);
+        await cacheService.invalidateDashboard(b.vendorId);
+        notificationService.sendNotification({
+          recipientId: b.userId,
+          recipientRole: 'user',
+          title: 'Booking Request Expired',
+          body: `Your request for ${date}, ${b.startTime} - ${b.endTime} was not accepted in time.`,
+          type: 'booking',
+          data: { bookingId: b.bookingId, turfId: b.turfId, screen: 'BookingDetail', type: 'booking' },
+        }).catch((err) => console.warn('Expiry notification failed:', err.message));
+      }
+      if (rejected.length > 0) {
+        console.log(`⌛ Auto-rejected ${rejected.length} expired request(s)`);
       }
 
       // ── Job 2: Clean up expired 5-minute slot reservations ──

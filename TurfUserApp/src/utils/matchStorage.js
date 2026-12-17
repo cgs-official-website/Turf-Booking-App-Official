@@ -16,7 +16,7 @@ async function getCurrentUserId() {
       const user = JSON.parse(userStr);
       return user.id || user.uid || null;
     }
-  } catch (e) {}
+  } catch (e) { }
   return null;
 }
 
@@ -167,7 +167,7 @@ export const matchStorage = {
       if (matchKeys.length > 0) {
         await AsyncStorage.multiRemove(matchKeys);
       }
-    } catch (_) {}
+    } catch (_) { }
   },
 
   async getAllMatches() {
@@ -185,7 +185,7 @@ export const matchStorage = {
     const currentUid = await getCurrentUserId();
 
     // Clean up legacy non-scoped storage key if it exists
-    AsyncStorage.removeItem('@turf_matches').catch(() => {});
+    AsyncStorage.removeItem('@turf_matches').catch(() => { });
 
     const all = await readJSON(key, {});
     let localMatches = Object.values(all)
@@ -369,7 +369,7 @@ export const matchStorage = {
         const u = JSON.parse(userStr);
         if (u?.name) currentUserName = u.name;
       }
-    } catch (_) {}
+    } catch (_) { }
 
     const match = {
       id: localId,
@@ -396,29 +396,26 @@ export const matchStorage = {
       timeline: [], // [{ time, text }]
     };
 
-    // Attempt synchronous backend match creation to acquire PostgreSQL match ID & join code
-    try {
-      const serverRes = await client.post('/matches', {
-        id: localId,
-        place: match.place,
-        sport: match.sport,
-        date: match.date,
-        time: match.time,
-        overs: match.overs,
-        playWithStrangers: match.playWithStrangers,
-        bookingId: match.bookingId,
-        turfId: match.turfId,
-        teams: match.teams,
-      });
+    // The server checks the booking and time window, so a failure here must
+    // reach the screen. No offline-only match is created.
+    const serverRes = await client.post('/matches', {
+      id: localId,
+      place: match.place,
+      sport: match.sport,
+      date: match.date,
+      time: match.time,
+      overs: match.overs,
+      playWithStrangers: match.playWithStrangers,
+      bookingId: match.bookingId,
+      turfId: match.turfId,
+      teams: match.teams,
+    });
 
-      const serverMatch = serverRes?.match || serverRes?.data;
-      if (serverMatch?.id) {
-        match.id = serverMatch.id;
-        match.joinCode = serverMatch.joinCode;
-        if (serverMatch.createdBy) match.createdBy = serverMatch.createdBy;
-      }
-    } catch (err) {
-      console.warn('Backend match creation sync failed (will store locally):', err);
+    const serverMatch = serverRes?.match || serverRes?.data;
+    if (serverMatch?.id) {
+      match.id = serverMatch.id;
+      match.joinCode = serverMatch.joinCode;
+      if (serverMatch.createdBy) match.createdBy = serverMatch.createdBy;
     }
 
     const key = await getMatchesKey();

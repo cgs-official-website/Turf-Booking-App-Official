@@ -3,10 +3,10 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "android": "react-native run-android",
+    "android": "react-native run-android --port 8082",
     "ios": "react-native run-ios",
-    "start": "react-native start",
-    "dev": "adb reverse tcp:5000 tcp:5000 && react-native start",
+    "start": "react-native start --port 8082",
+    "dev": "adb reverse tcp:5002 tcp:5002 && adb reverse tcp:8082 tcp:8082 && react-native start --port 8082",
     "lint": "eslint ."
   },
   "dependencies": {

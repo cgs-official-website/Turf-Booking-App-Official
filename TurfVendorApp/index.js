@@ -46,4 +46,3 @@ messaging().setBackgroundMessageHandler(async (remoteMessage) => {
 });
 
 AppRegistry.registerComponent(appName, () => App);
-AppRegistry.registerComponent('TurfVendorApp', () => App);

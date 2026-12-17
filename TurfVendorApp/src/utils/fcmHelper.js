@@ -186,7 +186,9 @@ export const fcmHelper = {
         return false;
       };
 
-      if ((type === 'booking' || payload.screen === 'BookingDetail') && bookingId) {
+      if (type === 'review' || payload.screen === 'Reviews') {
+        return nav('UserReviews');
+      } else if ((type === 'booking' || payload.screen === 'BookingDetail') && bookingId) {
         return nav('BookingDetail', { bookingId, id: bookingId });
       } else if (payload.screen === 'Bookings' || type === 'booking') {
         return nav('Bookings');
@@ -264,6 +266,7 @@ export const fcmHelper = {
       if (!cleanText(title) && !cleanText(body)) return;
       const isTournament = data?.type === 'tournament' || data?.screen === 'TournamentDetail';
       const isReg = data?.action === 'tournament_registration';
+      const isReview = data?.type === 'review' || data?.screen === 'Reviews';
       const defaultTitle = isReg ? 'New Team Registration' : (isTournament ? 'Tournament Request' : 'New Notification');
       const defaultBody = isReg ? 'A new team has registered for your tournament.' : (isTournament ? 'A user requested to host a tournament at your turf.' : 'Tap to check details.');
       const popupTitle = cleanText(title) || defaultTitle;
@@ -280,7 +283,7 @@ export const fcmHelper = {
           [
             { text: 'Dismiss', style: 'cancel' },
             {
-              text: isReg ? 'Review Application' : (isTournament ? 'Review Request' : 'View Booking'),
+              text: isReview ? 'View Review' : (isReg ? 'Review Application' : (isTournament ? 'Review Request' : 'View Booking')),
               onPress: () => this.handleNotificationNavigation(navigationRef, data),
             },
           ],

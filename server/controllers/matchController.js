@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const prisma = require('../config/prisma');
 const notificationService = require('../services/notificationService');
+const matchWindowService = require('../services/matchWindowService');
 const { sendSuccess, sendError, sendPaginated } = require('../utils/response');
 const {
   createMatchSchema,
@@ -84,7 +85,22 @@ function formatMatch(m, userMap = {}) {
   };
 }
 
+const matchLocked = (res) =>
+  sendError(res, 'This match is completed and locked.', 409, 'MATCH_LOCKED');
+
 const matchController = {
+  /**
+   * GET /api/v1/matches/eligible-bookings
+   */
+  async getEligibleBookings(req, res) {
+    try {
+      return sendSuccess(res, await matchWindowService.listForUser(req.user.uid));
+    } catch (err) {
+      console.error('getEligibleBookings error:', err);
+      return sendError(res, 'Failed to fetch your bookings', 500, 'FETCH_FAILED');
+    }
+  },
+
   /**
    * POST /api/v1/matches
    * Create match & generate join code
@@ -118,27 +134,41 @@ const matchController = {
         ? req.body.players.map((p) => ({ userId: typeof p === 'object' ? (p.id || p.userId) : p })).filter((p) => p.userId)
         : [];
 
-      let validTurfId = null;
-      const reqTurfId = parsed.turfId || req.body.turfId;
-      if (reqTurfId) {
-        try {
-          const existingTurf = await prisma.turf.findUnique({ where: { id: reqTurfId }, select: { id: true } });
-          if (existingTurf) validTurfId = existingTurf.id;
-        } catch (_) {}
+      // A match can only be created from the user's own booking, inside its time window.
+      const bookingId = parsed.bookingId || req.body.bookingId;
+      if (!bookingId) {
+        return sendError(res, 'Book a slot first to create a match.', 400, 'BOOKING_REQUIRED');
       }
+      const booking = await prisma.booking.findUnique({ where: { bookingId: String(bookingId) } });
+      if (!booking || booking.userId !== uid) {
+        return sendError(res, 'Booking not found', 404, 'BOOKING_NOT_FOUND');
+      }
+      if (!['confirmed', 'completed'].includes(booking.bookingStatus)) {
+        return sendError(res, 'This booking is not confirmed yet.', 409, 'BOOKING_NOT_CONFIRMED');
+      }
+      const slot = matchWindowService.getWindow(booking);
+      const now = new Date();
+      if (now < slot.opensAt) {
+        return sendError(res, `You can create the match from ${booking.startTime} on ${slot.date}.`, 409, 'TOO_EARLY');
+      }
+      if (now > slot.closesAt) {
+        return sendError(res, 'The time to create a match for this booking is over.', 409, 'WINDOW_CLOSED');
+      }
+      const turf = await prisma.turf.findUnique({ where: { id: booking.turfId }, select: { id: true, name: true } });
 
       const matchData = {
         id: matchId,
         createdBy: uid,
         creatorName: userProfile?.name || 'Player',
         joinCode,
-        place: parsed.place || req.body.place || 'Turf Arena',
+        // Venue, date and time always come from the booking, not from the phone.
+        place: turf?.name || 'Turf Arena',
         sport: parsed.sport || req.body.sport || 'Cricket',
-        matchDate: String(parsed.date || parsed.matchDate || req.body.date || new Date().toISOString().split('T')[0]),
-        matchTime: String(parsed.time || parsed.matchTime || req.body.time || '18:00'),
+        matchDate: slot.date,
+        matchTime: `${booking.startTime} - ${booking.endTime}`,
         playWithStrangers: Boolean(parsed.playWithStrangers || req.body.playWithStrangers),
-        turfId: validTurfId,
-        bookingId: parsed.bookingId || req.body.bookingId || null,
+        turfId: turf?.id || null,
+        bookingId: booking.bookingId,
         teams,
         scorecard,
         toss: req.body.toss || null,
@@ -149,10 +179,16 @@ const matchController = {
         matchData.players = { create: initialPlayers };
       }
 
-      const match = await prisma.match.create({
-        data: matchData,
-        include: { players: true, turf: true },
+      // One match per booking. The lock stops two quick taps creating two matches.
+      const match = await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${booking.bookingId}))`;
+        const existing = await tx.match.findFirst({ where: { bookingId: booking.bookingId } });
+        if (existing) return null;
+        return tx.match.create({ data: matchData, include: { players: true, turf: true } });
       });
+      if (!match) {
+        return sendError(res, 'A match already exists for this booking.', 409, 'MATCH_EXISTS');
+      }
 
       const userMap = { [uid]: userProfile?.name || 'Player' };
       return sendSuccess(res, { match: formatMatch(match, userMap) }, 201);
@@ -179,6 +215,8 @@ const matchController = {
       if (!match) {
         return sendError(res, 'Invalid or expired match join code', 404, 'MATCH_NOT_FOUND');
       }
+
+      if (match.status === 'completed') return matchLocked(res);
 
       const isJoined = (match.players || []).some((p) => p.userId === uid);
       if (!isJoined) {
@@ -312,6 +350,7 @@ const matchController = {
       if (match.createdBy !== uid && !playerIds.includes(uid)) {
         return sendError(res, 'Access denied. You cannot modify teams for this match.', 403, 'FORBIDDEN');
       }
+      if (match.status === 'completed') return matchLocked(res);
 
       const parsed = updateTeamsSchema.parse(req.body);
       const updated = await prisma.match.update({
@@ -359,6 +398,7 @@ const matchController = {
       if (match.createdBy !== uid && !playerIds.includes(uid)) {
         return sendError(res, 'Access denied. You cannot modify toss for this match.', 403, 'FORBIDDEN');
       }
+      if (match.status === 'completed') return matchLocked(res);
 
       const parsed = tossSchema.parse(req.body);
       const updated = await prisma.match.update({
@@ -400,7 +440,13 @@ const matchController = {
         include: { players: true },
       });
 
-      if (existingMatch) {
+      // Matches are created only through createMatch (which checks the booking).
+      if (!existingMatch) {
+        return sendError(res, 'Match not found', 404, 'NOT_FOUND');
+      }
+      if (existingMatch.status === 'completed') return matchLocked(res);
+
+      {
         const playerIds = (existingMatch.players || []).map((p) => (typeof p === 'string' ? p : p.userId));
         if (existingMatch.createdBy !== uid && !playerIds.includes(uid)) {
           return sendError(res, 'Access denied. You cannot update the scorecard for this match.', 403, 'FORBIDDEN');
@@ -428,36 +474,11 @@ const matchController = {
         updatePayload.status = req.body.status;
       }
 
-      let updated;
-      try {
-        updated = await prisma.match.update({
-          where: { id },
-          data: updatePayload,
-          include: { players: true, turf: true },
-        });
-      } catch (updateErr) {
-        const createdBy = uid || 'guest_user';
-        const sport = req.body.sport || 'Cricket';
-        const place = req.body.place || 'Turf Arena';
-        const joinCode = req.body.joinCode || id.slice(-6).toUpperCase();
-
-        updated = await prisma.match.create({
-          data: {
-            id,
-            createdBy,
-            creatorName: req.body.creatorName || 'Player',
-            joinCode,
-            place,
-            sport,
-            teams: updatePayload.teams || req.body.teams || {},
-            scorecard: updatePayload.scorecard || {},
-            toss: updatePayload.toss || {},
-            status: updatePayload.status || 'live',
-            players: { create: [{ userId: createdBy }] },
-          },
-          include: { players: true, turf: true },
-        });
-      }
+      const updated = await prisma.match.update({
+        where: { id },
+        data: updatePayload,
+        include: { players: true, turf: true },
+      });
 
       const playerIds = (updated.players || []).map((p) => (typeof p === 'string' ? p : p.userId));
       if (updated.createdBy) playerIds.push(updated.createdBy);
